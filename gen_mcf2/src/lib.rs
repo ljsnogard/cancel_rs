@@ -28,6 +28,10 @@ use crate::model_::GenModel;
 /// 3. 用 where 子句声明全部约束（不要在泛型参数上写内联约束）；
 /// 4. 函数的最后一个参数必须是该取消令牌类型，且按值传入。
 ///
+/// 取消令牌类型参数上的 `Clone` / `Copy` 等 **trait 约束不会被传播**：生成物只
+/// 约束 `TyTok__: TrCancellationToken`，函数体需要额外令牌句柄时请用
+/// `child_token()`（`&self`，无需 `Clone`），不要给令牌参数声明 `K: Clone`。
+///
 /// 取消令牌类型可以额外声明**唯一一个具名生命周期**约束（例如
 /// `C: TrCancellationToken + 'f`）。此时宏会把 `TyTok__: 'f` 传播到生成物，并用
 /// `'f` 作为 `TrMayCancel<'f>`，调用方因而可以把令牌实例化为 `&'f K`

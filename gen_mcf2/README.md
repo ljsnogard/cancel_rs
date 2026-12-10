@@ -396,3 +396,9 @@ where
 - 不支持泛型参数默认值。
 - 令牌生命周期约束只支持**一个具名生命周期**；`'static` 与多个不同生命周期会回退到
   旧行为（此时若原函数体要求 `C: 'f`，会在展开处报 E0309）。
+- 取消令牌类型参数只支持**生命周期**约束（如 `K: 'f`）；`Clone` / `Copy` 等 trait
+  约束无法传播：生成的工厂只约束 `TyTok__: TrCancellationToken`，而 `TrMayCancel`
+  的 GAT 环境不允许 impl 再加严（E0276），`{Prefix}Future` 的 opaque future 字段也
+  因此无法对 `TyTok__` 追加 trait 约束。函数体若需要多个令牌句柄，请用
+  `child_token()`（`&self`，无需 `Clone`），不要声明 `K: Clone`；调用方仍然可以传
+  `&K`（`&T: TrCancellationToken` 由 blanket impl 在调用点要求 `K: Clone`）。
