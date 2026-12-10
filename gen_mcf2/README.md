@@ -59,6 +59,8 @@ where
 //! 2. The last generic type param must be for the cancellation token type and constrained with: `TrCancellationToken`;
 //! 3. Use a where clause to declare ALL constrains;
 //! 4. The last function parameter must be that cancellation token type, taken **by value**;
+//!    it MAY carry a single named lifetime bound (e.g. `C: TrCancellationToken + 'f`), which
+//!    lets callers instantiate `C = &'f K` and pass the token by reference;
 //! 5. Optionally widen the visibility of the generated items: `#[gen_may_cancel_future(Prefix, pub)]`;
 //! 6. Optionally give the `new` method its own visibility: `#[gen_may_cancel_future(Prefix, pub, new(pub(crate)))]`;
 
@@ -369,6 +371,18 @@ where
   的参数；尾部的全部标记字段由它自动补齐，调用者不必再手写 `PhantomData`。
 - **取消令牌**：按值保存在 `{Prefix}Future::cancel_` 中，首次 `poll` 时与原参数一起交给
   原函数；不可取消路径用 `abs_cancel::NonCancellableToken`。
+- **令牌的生命周期约束**：取消令牌类型参数若声明了**唯一一个具名生命周期**约束
+  （如 `C: TrCancellationToken + 'f`），宏会：
+  1. 把该约束换成 `TyTok__: 'f` 传播到 `{Prefix}Future`、其 `Future` 实现与工厂；
+  2. 生成 `impl TrMayCancel<'f> for {Prefix}Async<...>`（而不是
+     `TrMayCancel<'lt_fut__>`），并补 `'lt_fut__: 'f`，使 GAT 的环境也能推出
+     `TyTok__: 'f`；
+  3. 这样调用方可以传 `C = &'f K`（`K: TrCancellationToken + Clone`，
+     由 `abs_cancel` 的 `&T` blanket impl 支持），从而把已有令牌**以引用**交给
+     返回借用段的操作，不必 `child_token()` 或外层 `ok_or` 竞速。
+
+  没有该约束时生成物与旧版**完全一致**；`K: 'static` 或出现多个不同的具名生命周期时
+  回退到旧行为（生成物不再额外要求 `TyTok__: 'l`）。
 - **不需要 `Unpin`**：`TrCancellationToken` 只保证 `Send + Sync + Clone`，生成的类型不会
   要求 `TyTok__: Unpin`。
 
@@ -380,3 +394,5 @@ where
   请在 where 子句里显式写出（规则 3）。
 - 泛型参数上不支持内联约束（`<'a, T: Send, C>`），请一律写在 where 子句里。
 - 不支持泛型参数默认值。
+- 令牌生命周期约束只支持**一个具名生命周期**；`'static` 与多个不同生命周期会回退到
+  旧行为（此时若原函数体要求 `C: 'f`，会在展开处报 E0309）。

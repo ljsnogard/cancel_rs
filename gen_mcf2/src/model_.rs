@@ -25,6 +25,16 @@ pub(crate) struct GenModel {
     pub(crate) lt_fut_: syn::Lifetime,
     /// `TrMayCancel` 的 GAT 中使用的生命周期 `'lt_mcf__`。
     pub(crate) lt_mcf_: syn::Lifetime,
+    /// `TrMayCancel<'a>` 中的 `'a`：默认是 [`Self::lt_fut_`]；当取消令牌参数声明了
+    /// `K: 'f` 这类具名生命周期约束时取该生命周期，使 GAT 的环境能推出
+    /// `TyTok__: 'f`（见 cancel_rs#1 的借用段场景）。
+    pub(crate) mcf_a_: syn::Lifetime,
+    /// 是否需要在 `TrMayCancel` 的 impl 上补 `'lt_fut__: mcf_a_`。
+    ///
+    /// 与公共谓词里的 `mcf_a_: 'lt_fut__`（用户生命周期约束 `'f: 'lt_fut__`）合取
+    /// 后两者相等，`Self: mcf_a_` 才成立；只有 [`Self::mcf_a_`] 被改成用户生
+    /// 命周期时才需要。
+    pub(crate) mcf_rev_lt_: bool,
     /// 用户声明的生命周期（保持声明顺序）。
     pub(crate) user_lts_: Vec<syn::Lifetime>,
     /// 用户声明的类型参数（已去掉取消令牌类型参数，保持顺序）。
@@ -40,6 +50,15 @@ pub(crate) struct GenModel {
     pub(crate) preds_common_: Vec<syn::WherePredicate>,
     /// 只有工厂 trait / impl 需要的 outlives 谓词（由字段类型推出）。
     pub(crate) preds_factory_: Vec<syn::WherePredicate>,
+    /// 从原函数 where 子句搬到 `TyTok__` 上的令牌**生命周期**约束（如 `K: 'f`
+    /// ⇒ `TyTok__: 'f`）。
+    ///
+    /// 只在取消令牌类型参数声明了唯一一个具名生命周期时非空；它只加在**持有/调用
+    /// 令牌**的生成物上（`{Prefix}Future`、其 `Future` 实现、工厂 trait / impl），
+    /// 不加在 `{Prefix}Async` 上，也不并入 [`Self::preds_common_`]：这样只有显式
+    /// 声明了该约束的函数才受影响。GAT 的环境能由 `'lt_mcf__: 'f` 与
+    /// `TyTok__: 'lt_mcf__` 推出它，因此不会产生额外要求。
+    pub(crate) preds_token_: Vec<syn::WherePredicate>,
     /// 需要 `PhantomData<&'lt ()>` 标记的生命周期。
     pub(crate) marker_lts_: Vec<syn::Lifetime>,
     /// 需要 `PhantomData<fn() -> Tp>` 标记的类型参数。

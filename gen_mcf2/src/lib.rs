@@ -28,6 +28,13 @@ use crate::model_::GenModel;
 /// 3. 用 where 子句声明全部约束（不要在泛型参数上写内联约束）；
 /// 4. 函数的最后一个参数必须是该取消令牌类型，且按值传入。
 ///
+/// 取消令牌类型可以额外声明**唯一一个具名生命周期**约束（例如
+/// `C: TrCancellationToken + 'f`）。此时宏会把 `TyTok__: 'f` 传播到生成物，并用
+/// `'f` 作为 `TrMayCancel<'f>`，调用方因而可以把令牌实例化为 `&'f K`
+/// （`K: TrCancellationToken + Clone`）**以引用**传入，适用于返回借用段、需要把
+/// 令牌一路交给设备 `read_async` 的场景。没有该约束时生成物与旧版完全一致。
+/// 详见 `README.md` 的「令牌的生命周期约束」。
+///
 /// # 生成条目的访问级别
 ///
 /// 宏参数可以额外指定访问级别。前缀之后能按**任意顺序**给出至多一个**裸访问级别**
@@ -869,6 +876,115 @@ mod tests_ {
         let out = expand_src_with_args_(README_EXAMPLE, "DoThing, pub, new(pub(crate))");
         let parsed = syn::parse2::<syn::File>(out.tokens().clone());
         assert!(parsed.is_ok(), "{:?}", parsed.err());
+    }
+
+    /// 测试取消令牌的具名生命周期约束会传播到生成物并选中 trait 生命周期。
+    /// Test that a named lifetime bound on the token is propagated and selected as
+    /// `TrMayCancel`'s lifetime parameter.
+    ///
+    /// - 手段 / Approach：分析 `C: TrCancellationToken + 'f` 的函数签名。
+    /// - 判断 / Expect：`mcf_a_` 为 `'f`、`mcf_rev_lt_` 为真，且 `preds_token_`
+    ///   含 `TyTok__: 'f`。
+    #[test]
+    fn analyze_selects_token_lifetime_for_may_cancel() {
+        let model = analyze_src_(
+            r#"
+            async fn f<'f, T, C>(x: &'f mut T, seg: &'f u8, cancel: C) -> &'f u8
+            where
+                C: abs_cancel::TrCancellationToken + 'f,
+            { let _ = (x, cancel); seg }
+            "#,
+            "F",
+        )
+        .unwrap();
+
+        assert_eq!(model.mcf_a_.to_string(), "'f");
+        assert!(model.mcf_rev_lt_);
+        assert!(
+            pred_strings_(&model.preds_token_)
+                .iter()
+                .any(|pred| pred.contains("TyTok__ : 'f")),
+            "preds_token_ = {:?}",
+            pred_strings_(&model.preds_token_)
+        );
+    }
+
+    /// 测试没有令牌生命周期约束时保持旧行为（向后兼容）。
+    /// Test that the absence of a token lifetime bound keeps the previous behavior.
+    ///
+    /// - 手段 / Approach：分析只约束 `C: TrCancellationToken` 的函数签名。
+    /// - 判断 / Expect：`mcf_a_` 回退为 `'lt_fut__`、不补反向 outlives、
+    ///   `preds_token_` 为空。
+    #[test]
+    fn analyze_keeps_default_lifetime_without_token_bound() {
+        let model = analyze_src_(
+            r#"
+            async fn f<'f, T, C>(x: &'f mut T, cancel: C) -> usize
+            where
+                C: abs_cancel::TrCancellationToken,
+            { let _ = (x, cancel); 0 }
+            "#,
+            "F",
+        )
+        .unwrap();
+
+        assert_eq!(model.mcf_a_.to_string(), "'lt_fut__");
+        assert!(!model.mcf_rev_lt_);
+        assert!(model.preds_token_.is_empty());
+    }
+
+    /// 测试多个不同的令牌生命周期约束时回退到旧行为。
+    /// Test that multiple distinct token lifetime bounds fall back to the old behavior.
+    ///
+    /// - 手段 / Approach：分析 `C: TrCancellationToken + 'f + 'g`。
+    /// - 判断 / Expect：`mcf_a_` 为 `'lt_fut__`、`mcf_rev_lt_` 为假，
+    ///   `preds_token_` 为空（回退到旧行为，不额外要求 `TyTok__: 'f + 'g`）。
+    #[test]
+    fn analyze_falls_back_with_multiple_token_lifetimes() {
+        let model = analyze_src_(
+            r#"
+            async fn f<'f, 'g, T, C>(x: &'f mut T, y: &'g u8, cancel: C) -> usize
+            where
+                'f: 'g,
+                C: abs_cancel::TrCancellationToken + 'f + 'g,
+            { let _ = (x, y, cancel); 0 }
+            "#,
+            "F",
+        )
+        .unwrap();
+
+        assert_eq!(model.mcf_a_.to_string(), "'lt_fut__");
+        assert!(!model.mcf_rev_lt_);
+        assert!(model.preds_token_.is_empty());
+    }
+
+    /// 测试 `K: 'f` 的展开结果使用设备生命周期作为 `TrMayCancel<'f>`，
+    /// 并把 `TyTok__: 'f` 带到 Future / 工厂上。
+    /// Test that expanding `K: 'f` emits `TrMayCancel<'f>` and threads
+    /// `TyTok__: 'f` into the future and factory.
+    ///
+    /// - 手段 / Approach：展开带 `C: TrCancellationToken + 'f` 的函数并检查文本。
+    /// - 判断 / Expect：文本含 `impl < 'f , 'lt_fut__ > abs_cancel :: TrMayCancel < 'f >`、
+    ///   `'lt_fut__ : 'f`，以及生成结构体上的 `TyTok__ : 'f`。
+    #[test]
+    fn expands_token_lifetime_into_may_cancel_impl() {
+        let out = expand_src_(
+            r#"
+            async fn f<'f, T, C>(x: &'f mut T, seg: &'f u8, cancel: C) -> &'f u8
+            where
+                C: abs_cancel::TrCancellationToken + 'f,
+            { let _ = (x, cancel); seg }
+            "#,
+            "F",
+        );
+        let text = text_of_(&out);
+        assert!(
+            text.contains("abs_cancel :: TrMayCancel < 'f > for FAsync"),
+            "{text}"
+        );
+        assert!(text.contains("'lt_fut__ : 'f"), "{text}");
+        assert!(text.contains("struct FFuture"), "{text}");
+        assert!(text.contains("TyTok__ : 'f"), "{text}");
     }
 
     /// 测试 `parse_quote!` 形式的 where 谓词构造与预期一致（回归保护）。

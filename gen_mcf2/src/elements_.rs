@@ -105,6 +105,7 @@ pub(crate) fn future_struct_(model: GenModel) -> TokenStream {
         where
             @for (pred in model.preds_common_.iter()) { {{ pred }}, }
             TyTok__: abs_cancel::TrCancellationToken,
+            @for (pred in model.preds_token_.iter()) { {{ pred }}, }
         {
             params_: ::core::option::Option<
                 {{ model.async_ident_ }} <
@@ -156,17 +157,20 @@ pub(crate) fn may_cancel_(model: GenModel) -> TokenStream {
     zyn::zyn! {
         impl <
         @generic_decl_params(model = (*model).clone(), token = zyn::quote::quote!())
-        > abs_cancel::TrMayCancel<{{ model.lt_fut_ }}> for {{ model.async_ident_ }} <
+        > abs_cancel::TrMayCancel<{{ model.mcf_a_ }}> for {{ model.async_ident_ }} <
         @generic_use_params(model = (*model).clone(), lt_fut = model.lt_fut_.clone(), token = zyn::quote::quote!())
         >
         where
             @for (pred in model.preds_common_.iter()) { {{ pred }}, }
+            @if (model.mcf_rev_lt_) {
+                {{ model.lt_fut_ }}: {{ model.mcf_a_ }},
+            }
         {
             type MayCancelFuture<'lt_mcf__, TyTok__> = {{ model.future_ident_ }} <
             @generic_use_params(model = (*model).clone(), lt_fut = model.lt_mcf_.clone(), token = zyn::quote::quote!(TyTok__))
             >
             where
-                {{ model.lt_mcf_ }}: {{ model.lt_fut_ }},
+                {{ model.lt_mcf_ }}: {{ model.mcf_a_ }},
                 Self: {{ model.lt_mcf_ }},
                 TyTok__: {{ model.lt_mcf_ }} + abs_cancel::TrCancellationToken;
 
@@ -175,9 +179,9 @@ pub(crate) fn may_cancel_(model: GenModel) -> TokenStream {
             fn may_cancel_with<TyTok__>(
                 self,
                 cancel: TyTok__,
-            ) -> Self::MayCancelFuture<{{ model.lt_fut_ }}, TyTok__>
+            ) -> Self::MayCancelFuture<{{ model.mcf_a_ }}, TyTok__>
             where
-                TyTok__: {{ model.lt_fut_ }} + abs_cancel::TrCancellationToken,
+                TyTok__: {{ model.mcf_a_ }} + abs_cancel::TrCancellationToken,
             {
                 {{ model.future_ident_ }} {
                     params_: ::core::option::Option::Some(self),
@@ -201,6 +205,7 @@ pub(crate) fn future_impl_(model: GenModel) -> TokenStream {
         where
             @for (pred in model.preds_common_.iter()) { {{ pred }}, }
             TyTok__: {{ model.lt_fut_ }} + abs_cancel::TrCancellationToken,
+            @for (pred in model.preds_token_.iter()) { {{ pred }}, }
         {
             type Output = {{ model.output_ty_ }};
 
@@ -245,6 +250,7 @@ pub(crate) fn factory_trait_(model: GenModel) -> TokenStream {
             @for (pred in model.preds_common_.iter()) { {{ pred }}, }
             @for (pred in model.preds_factory_.iter()) { {{ pred }}, }
             TyTok__: abs_cancel::TrCancellationToken,
+            @for (pred in model.preds_token_.iter()) { {{ pred }}, }
         {
             type MadeFuture: ::core::future::Future<Output = {{ model.output_ty_ }}>;
 
@@ -271,6 +277,7 @@ pub(crate) fn factory_impl_(model: GenModel) -> TokenStream {
             @for (pred in model.preds_common_.iter()) { {{ pred }}, }
             @for (pred in model.preds_factory_.iter()) { {{ pred }}, }
             TyTok__: abs_cancel::TrCancellationToken,
+            @for (pred in model.preds_token_.iter()) { {{ pred }}, }
         {
             type MadeFuture = impl ::core::future::Future<Output = {{ model.output_ty_ }}>;
 

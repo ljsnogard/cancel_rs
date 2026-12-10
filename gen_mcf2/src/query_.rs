@@ -102,6 +102,20 @@ pub(crate) fn pred_mentions_ident_(pred: &syn::WherePredicate, target: &syn::Ide
     }
 }
 
+/// 判断一个 trait 约束是否是 `TrCancellationToken`。
+///
+/// 只按路径最后一段匹配，以兼容经由 `x_deps` 重导出的路径。
+pub(crate) fn is_cancellable_bound_(bound: &syn::TypeParamBound) -> bool {
+    let syn::TypeParamBound::Trait(bound) = bound else {
+        return false;
+    };
+    bound
+        .path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "TrCancellationToken")
+}
+
 /// 类型中是否出现了指定的生命周期。
 pub(crate) fn ty_mentions_lifetime_(ty: &syn::Type, target: &syn::Lifetime) -> bool {
     let mut found = false;

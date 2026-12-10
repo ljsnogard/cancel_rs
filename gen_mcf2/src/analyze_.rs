@@ -368,8 +368,31 @@ pub(crate) fn analyze_(args: &MacroArgs_, item: &syn::ItemFn) -> Result<GenModel
         .cloned()
         .collect();
 
+    // 取消令牌类型参数上的**生命周期**约束（如 `K: 'f`）：只有恰好一个具名用户
+    // 生命周期时才有解（见 cancel_rs#1）。`TrCancellationToken` 本身与其它 trait
+    // 约束不在这里传播——GAT 的环境只能推出生命周期，推不出 `Clone` / `Copy`。
+    // 放进 `preds_common_` 会改变 `{Prefix}Async` 的可用性并破坏既有调用点，因此
+    // 单独成组，且只在选中了该生命周期时才非空；否则保持旧行为（全部丢弃）。
     let lt_fut = syn::Lifetime::new(K_LT_FUT, proc_macro2::Span::call_site());
     let lt_mcf = syn::Lifetime::new(K_LT_MCF, proc_macro2::Span::call_site());
+    let mcf_a_opt = select_mcf_a_(where_clause, &cancel_ident, &user_lts);
+    let ty_tok_ident = zyn::format_ident!("TyTok__");
+    let (mcf_a, mcf_rev_lt, preds_token) = match &mcf_a_opt {
+        Some(mcf_a) => (
+            mcf_a.clone(),
+            true,
+            vec![syn::WherePredicate::Type(syn::PredicateType {
+                lifetimes: None,
+                bounded_ty: syn::Type::Path(syn::TypePath {
+                    qself: None,
+                    path: syn::Path::from(ty_tok_ident),
+                }),
+                colon_token: Default::default(),
+                bounds: core::iter::once(syn::TypeParamBound::Lifetime(mcf_a.clone())).collect(),
+            })],
+        ),
+        None => (lt_fut.clone(), false, Vec::new()),
+    };
 
     let mut preds_common = preds_base.clone();
     for lt in &user_lts {
@@ -436,6 +459,8 @@ pub(crate) fn analyze_(args: &MacroArgs_, item: &syn::ItemFn) -> Result<GenModel
         factory_ident_: zyn::format_ident!("Tr{}FutureFactory", prefix),
         lt_fut_: lt_fut,
         lt_mcf_: lt_mcf,
+        mcf_a_: mcf_a,
+        mcf_rev_lt_: mcf_rev_lt,
         user_lts_: user_lts,
         type_params_: type_params,
         const_params_: const_params,
@@ -443,6 +468,7 @@ pub(crate) fn analyze_(args: &MacroArgs_, item: &syn::ItemFn) -> Result<GenModel
         output_ty_: output_ty,
         preds_common_: preds_common,
         preds_factory_: preds_factory,
+        preds_token_: preds_token,
         marker_lts_: marker_lts,
         marker_tys_: marker_tys,
         pat_idents_: pat_idents,
@@ -467,6 +493,46 @@ impl NonLifetimeParam_ {
     }
 }
 
+/// 选 `TrMayCancel<'a>` 的 `'a`。
+///
+/// 取消令牌参数若只声明了**一个**具名生命周期约束（如 `K: 'f`），就用它作为
+/// trait 生命周期：GAT 的环境因此给出 `TyTok__: 'lt_mcf__` 与 `'lt_mcf__: 'f`，
+/// 既能满足生成物对 `TyTok__: 'f` 的要求，又不必给 `TrMayCancel` 加公共约束。
+/// 其它情况（没有约束、`K: 'static`、多个不同的具名生命周期）返回 `None`，
+/// 调用方据此保持旧行为。
+fn select_mcf_a_(
+    where_clause: &syn::WhereClause,
+    cancel_ident: &syn::Ident,
+    user_lts: &[syn::Lifetime],
+) -> Option<syn::Lifetime> {
+    let mut lts: Vec<&syn::Lifetime> = Vec::new();
+    for pred in &where_clause.predicates {
+        let syn::WherePredicate::Type(pred) = pred else {
+            continue;
+        };
+        if !query_::ty_is_ident_(&pred.bounded_ty, cancel_ident) {
+            continue;
+        }
+        for bound in &pred.bounds {
+            let syn::TypeParamBound::Lifetime(lt) = bound else {
+                continue;
+            };
+            if lt.ident == "static"
+                || !user_lts.iter().any(|user| user.ident == lt.ident)
+                || lts.iter().any(|seen| seen.ident == lt.ident)
+            {
+                continue;
+            }
+            lts.push(lt);
+        }
+    }
+
+    match lts.as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    }
+}
+
 fn format_ident_with_span_(prefix: &syn::Ident, suffix: &str) -> syn::Ident {
     zyn::format_ident!("{}{}", prefix, suffix)
 }
@@ -482,15 +548,8 @@ fn has_cancellable_bound_(where_clause: &syn::WhereClause, cancel_ident: &syn::I
         if !query_::ty_is_ident_(&pred.bounded_ty, cancel_ident) {
             return false;
         }
-        pred.bounds.iter().any(|bound| {
-            let syn::TypeParamBound::Trait(bound) = bound else {
-                return false;
-            };
-            bound
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == "TrCancellationToken")
-        })
+        pred.bounds
+            .iter()
+            .any(query_::is_cancellable_bound_)
     })
 }

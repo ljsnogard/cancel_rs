@@ -241,3 +241,79 @@ pub(crate) async fn scenario_send() -> usize {
 
 /// 在编译期断言 `T: Send`。
 pub(crate) fn assert_send<T: Send>(_: &T) {}
+
+/// 段操作：返回借用 `'a` 的段，用来模拟「设备借用」。
+///
+/// `TrMayCancel::may_cancel_with` 要求令牌 `C: 'a`；这里 `'a` 就是设备借用，
+/// 且它同时出现在 future 类型与输出里，因此无法被缩短成局部生命周期。
+pub(crate) struct SegOp<'a>(pub(crate) &'a u8);
+
+/// [`SegOp`] 的 future；`'a` 同时出现在类型参数与输出上。
+pub(crate) struct SegFuture<'a, C>(&'a u8, core::marker::PhantomData<fn() -> C>);
+
+impl<'a, C> core::future::Future for SegFuture<'a, C> {
+    type Output = &'a u8;
+
+    fn poll(
+        self: core::pin::Pin<&mut Self>,
+        _cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<Self::Output> {
+        core::task::Poll::Ready(self.get_mut().0)
+    }
+}
+
+impl<'a> core::future::IntoFuture for SegOp<'a> {
+    type IntoFuture = SegFuture<'a, NonCancellableToken>;
+    type Output = &'a u8;
+
+    fn into_future(self) -> Self::IntoFuture {
+        SegFuture(self.0, core::marker::PhantomData)
+    }
+}
+
+impl<'a> TrMayCancel<'a> for SegOp<'a> {
+    type MayCancelFuture<'m, C> = SegFuture<'a, C>
+    where
+        'm: 'a,
+        Self: 'm,
+        C: 'm + TrCancellationToken;
+
+    type MayCancelOutput = &'a u8;
+
+    fn may_cancel_with<C>(self, _cancel: C) -> Self::MayCancelFuture<'a, C>
+    where
+        C: 'a + TrCancellationToken,
+    {
+        SegFuture(self.0, core::marker::PhantomData)
+    }
+}
+
+/// 返回借用 `'f` 的段、并把令牌交给底层可取消操作的异步函数。
+///
+/// 这是 `mptp_wire::chunked` 段读取的最小模型：`C: 'f` 是原函数显式声明的
+/// 约束，宏必须把它传播到生成物；调用方则可以用引用令牌 `&token` 替代
+/// `token.child_token()`。
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(BorrowedSeg)]
+pub(crate) async fn borrowed_seg_async<'f, C>(seg: &'f u8, cancel: C) -> &'f u8
+where
+    C: TrCancellationToken + 'f,
+{
+    SegOp(seg).may_cancel_with(cancel).await
+}
+
+/// 场景：借用令牌（`may_cancel_with(&token)`）驱动返回借用段的操作。
+pub(crate) async fn scenario_borrowed_seg_by_ref() -> u8 {
+    let seg = 7u8;
+    let token = TestToken::new();
+    let fut = BorrowedSegAsync::new(&seg);
+    *fut.may_cancel_with(&token).await
+}
+
+/// 场景：按值令牌（`may_cancel_with(token)`）仍可驱动同一操作。
+pub(crate) async fn scenario_borrowed_seg_by_value() -> u8 {
+    let seg = 9u8;
+    let token = TestToken::new();
+    let fut = BorrowedSegAsync::new(&seg);
+    *fut.may_cancel_with(token).await
+}

@@ -94,3 +94,19 @@ async fn const_generic_on_compio() {
 async fn send_future_on_compio() {
     assert_eq!(scenario_send().await, 1);
 }
+
+/// 测试借用令牌可以驱动「返回借用段」的可取消操作。
+/// - 手段：`BorrowedSegAsync::new(&seg).may_cancel_with(&token)`，`token` 为借用。
+/// - 判断：编译通过（依赖 `&T: TrCancellationToken` 与宏传播的 `C: 'f`），返回段内容。
+#[compio::test]
+async fn borrowed_seg_with_token_ref_on_compio() {
+    assert_eq!(common::scenario_borrowed_seg_by_ref().await, 7);
+}
+
+/// 测试按值令牌在「返回借用段」的操作上仍然可用（向后兼容）。
+/// - 手段：`BorrowedSegAsync::new(&seg).may_cancel_with(token)`，`token` 按值传入。
+/// - 判断：编译通过并返回段内容。
+#[compio::test]
+async fn borrowed_seg_with_token_value_on_compio() {
+    assert_eq!(common::scenario_borrowed_seg_by_value().await, 9);
+}
