@@ -18,7 +18,12 @@
 
 （新增 issue 时在此登记；关闭的保留编号并标注状态）
 
-- 暂无。
+- [#1](https://github.com/ljsnogard/cancel_rs/issues/1)
+  `gen_may_cancel_future` 未传播设备借用生命周期，借用段场景无法使用 `may_cancel_with`
+  —— **已定稿（2026-12-11）**：采用方案 D（`&T` blanket impl）+ `gen_mcf2` 的
+  「唯一具名令牌生命周期」opt-in 传播；`mptp_wire::chunked` 段读取作为首个下游
+  消费者改用 `may_cancel_with(cancel)`。本地验证报告见
+  `old-cantare/.tmp/borrowed-token-report.md`（本地，不入库）。
 
 
 ## 文件命名与写作约定
